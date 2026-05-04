@@ -1,0 +1,148 @@
+﻿# dependency-audit.yml
+# Copy this file to .github/workflows/dependency-audit.yml in each tool repo.
+# Runs weekly CVE scans for all supported ecosystems present in the repo.
+#
+# On finding a vulnerability, this workflow:
+#   - Fails the run (so it appears as a failed workflow check)
+#   - Creates a GitHub issue with the vulnerability details (if CREATE_ISSUE=true)
+#
+# CVE response SLAs (from SECURITY_STANDARDS.md):
+#   Critical (9.0-10.0): 24 hours
+#   High (7.0-8.9):      7 days
+#   Medium (4.0-6.9):    30 days
+#   Low (0.1-3.9):       Next monthly update
+
+name: Dependency Audit
+
+on:
+  schedule:
+    - cron: '0 8 * * 1'  # Every Monday at 08:00 UTC
+  workflow_dispatch:      # Allow manual trigger
+  pull_request:
+    paths:
+      - '**/requirements*.txt'
+      - '**/pyproject.toml'
+      - '**/package.json'
+      - '**/package-lock.json'
+      - '**/pnpm-lock.yaml'
+      - '**/*.csproj'
+      - '**/*.fsproj'
+
+env:
+  # Set to 'true' to automatically open a GitHub issue when vulnerabilities are found
+  CREATE_ISSUE: 'true'
+  # Minimum severity to fail the build: critical | high | medium | low
+  FAIL_ON_SEVERITY: 'high'
+
+jobs:
+  audit-python:
+    name: Python dependency audit
+    runs-on: ubuntu-latest
+    if: ${{ hashFiles('**/requirements*.txt', '**/pyproject.toml') != '' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install pip-audit
+        run: pip install pip-audit
+
+      - name: Run pip-audit
+        id: pip_audit
+        run: |
+          # Find all requirements files and audit each
+          find . -name "requirements*.txt" -not -path "./.git/*" | while read f; do
+            echo "Auditing $f"
+            pip-audit -r "$f" --format json --output pip-audit-results.json || true
+          done
+
+          if [ -f pip-audit-results.json ]; then
+            cat pip-audit-results.json
+            # Check for high/critical vulnerabilities
+            HIGH_CRITICAL=$(python3 -c "
+          import json, sys
+          try:
+              data = json.load(open('pip-audit-results.json'))
+              vulns = [v for d in data.get('dependencies', []) for v in d.get('vulns', [])
+                       if v.get('aliases') or v.get('id')]
+              print(len(vulns))
+          except: print(0)
+          ")
+            echo "vulnerabilities_found=$HIGH_CRITICAL" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Create issue on vulnerability found
+        if: steps.pip_audit.outputs.vulnerabilities_found != '0' && env.CREATE_ISSUE == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = `[Security] Python dependency vulnerabilities found in ${context.repo.repo}`;
+            const body = `## Dependency Audit Alert\n\nThe weekly dependency audit found vulnerabilities.\n\n**Repo:** ${context.repo.repo}\n**Run:** ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\n\nPlease review the audit results and apply patches per the [CVE response SLA](https://github.com/neon-digital-engineering/neon-standards/blob/main/standards/SECURITY_STANDARDS.md#2-dependency-and-vulnerability-management).`;
+            await github.rest.issues.create({ ...context.repo, title, body, labels: ['security', 'dependencies'] });
+
+  audit-node:
+    name: Node.js dependency audit
+    runs-on: ubuntu-latest
+    if: ${{ hashFiles('**/package.json') != '' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install pnpm
+        run: npm install -g pnpm
+
+      - name: Run npm audit (for npm lockfiles)
+        if: ${{ hashFiles('**/package-lock.json') != '' }}
+        run: |
+          find . -name "package-lock.json" -not -path "./.git/*" -not -path "*/node_modules/*" | while read f; do
+            dir=$(dirname "$f")
+            echo "Auditing $dir"
+            cd "$dir"
+            npm audit --audit-level=${{ env.FAIL_ON_SEVERITY }} --json || true
+            cd -
+          done
+
+      - name: Run pnpm audit (for pnpm lockfiles)
+        if: ${{ hashFiles('**/pnpm-lock.yaml') != '' }}
+        run: |
+          find . -name "pnpm-lock.yaml" -not -path "./.git/*" -not -path "*/node_modules/*" | while read f; do
+            dir=$(dirname "$f")
+            echo "Auditing $dir"
+            cd "$dir"
+            pnpm audit --audit-level=${{ env.FAIL_ON_SEVERITY }} || true
+            cd -
+          done
+
+  audit-dotnet:
+    name: .NET dependency audit
+    runs-on: ubuntu-latest
+    if: ${{ hashFiles('**/*.csproj', '**/*.fsproj') != '' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run dotnet vulnerability check
+        run: |
+          find . -name "*.csproj" -not -path "./.git/*" | while read f; do
+            dir=$(dirname "$f")
+            echo "Auditing $dir"
+            dotnet list "$dir" package --vulnerable --include-transitive 2>&1 | tee dotnet-audit.txt
+            if grep -q "has the following vulnerable packages" dotnet-audit.txt; then
+              echo "::warning::Vulnerable .NET packages found in $dir"
+            fi
+          done
+

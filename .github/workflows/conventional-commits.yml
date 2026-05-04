@@ -1,0 +1,83 @@
+﻿# conventional-commits.yml
+# Copy this file to .github/workflows/conventional-commits.yml in each tool repo.
+# Validates that all commits in a PR follow the Conventional Commits specification.
+#
+# Valid types (from DEV_STANDARDS.md Section 2):
+#   feat, fix, docs, style, refactor, test, chore, ci, perf, revert
+#
+# Valid scopes (optional): any identifier is accepted.
+# Breaking changes: append ! after type/scope, add BREAKING CHANGE: footer.
+#
+# Examples of valid commit messages:
+#   feat(auth): add JWT validation middleware
+#   fix: correct health endpoint status code on postgres timeout
+#   chore(deps): bump FastAPI to 0.115.0
+#   feat(api)!: change /health response shape
+
+name: Conventional Commits
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+jobs:
+  lint-commits:
+    name: Lint commit messages
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Required to access full commit history
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install commitlint
+        run: |
+          npm install -g @commitlint/cli @commitlint/config-conventional
+
+      - name: Create commitlint config
+        run: |
+          cat > commitlint.config.js << 'EOF'
+          module.exports = {
+            extends: ['@commitlint/config-conventional'],
+            rules: {
+              // Allowed types (must match DEV_STANDARDS.md Section 2)
+              'type-enum': [2, 'always', [
+                'feat', 'fix', 'docs', 'style', 'refactor',
+                'test', 'chore', 'ci', 'perf', 'revert'
+              ]],
+              // Summary line max 72 characters
+              'header-max-length': [2, 'always', 72],
+              // No trailing period on summary line
+              'header-full-stop': [2, 'never', '.'],
+              // Imperative mood is convention but not machine-enforceable - no rule for it
+              // Allow any scope (tool name, subsystem, etc.)
+              'scope-enum': [0],
+              // Body and footer are optional
+              'body-leading-blank': [1, 'always'],
+              'footer-leading-blank': [1, 'always'],
+            }
+          };
+          EOF
+
+      - name: Lint PR commits
+        run: |
+          # Lint all commits in the PR (from merge base to HEAD)
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+
+          echo "Linting commits from $BASE_SHA to $HEAD_SHA"
+          npx commitlint --from "$BASE_SHA" --to "$HEAD_SHA" --verbose
+
+      - name: Lint PR title
+        # The PR title is used as the squash commit message, so it must also comply.
+        run: |
+          PR_TITLE="${{ github.event.pull_request.title }}"
+          echo "Linting PR title: $PR_TITLE"
+          echo "$PR_TITLE" | npx commitlint --verbose
+

@@ -1,0 +1,64 @@
+﻿# compliance-check.yml
+# Copy this file to .github/workflows/compliance-check.yml in each tool repo.
+# Runs the Neon framework compliance checker on every PR.
+#
+# Requirements:
+#   - The neon-standards repo must be available as a sibling directory or checked out
+#     alongside the tool repo in CI. Adjust the checkout path below as needed.
+
+name: Compliance Check
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  compliance:
+    name: Framework Compliance
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout tool repo
+        uses: actions/checkout@v4
+        with:
+          path: tool
+
+      - name: Checkout neon-standards
+        uses: actions/checkout@v4
+        with:
+          repository: neon-digital-engineering/neon-standards
+          path: neon-standards
+          # If the repo is private, add a token:
+          # token: ${{ secrets.NEON_STANDARDS_TOKEN }}
+
+      - name: Run compliance check
+        shell: pwsh
+        run: |
+          # Resolve the tool name from the repository name
+          $toolName = "${{ github.event.repository.name }}"
+
+          # Point the checker at the checked-out tool directory
+          $repoRoot = Join-Path $env:GITHUB_WORKSPACE "tool"
+
+          # Temporarily patch the register to use the CI checkout path
+          $registerPath = ".\neon-standards\register\tooling-register.json"
+          $register = Get-Content $registerPath -Raw | ConvertFrom-Json
+          $toolEntry = $register.tools | Where-Object { $_.name -eq $toolName }
+          if ($toolEntry) {
+              $toolEntry.repo_path = $repoRoot -replace "\\", "/"
+              $register | ConvertTo-Json -Depth 10 | Set-Content $registerPath -Encoding utf8
+          }
+
+          # Run the compliance checker (static checks only in CI by default)
+          .\neon-standards\compliance\check-compliance.ps1 -Tool $toolName -Strict
+
+      - name: Upload compliance results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compliance-results
+          path: neon-standards/compliance/compliance-report.md
+          if-no-files-found: ignore
+
