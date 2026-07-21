@@ -108,7 +108,7 @@ Confirm-PortAvailable -Port $WebPort -ServiceName "UI"
 $apiUrl = "http://localhost:$ApiPort"
 $webUrl = "http://localhost:$WebPort"
 
-$apiCmd = "Set-Location '$apiDir'; & '$venvPython' -m uvicorn main:app --host localhost --port $ApiPort --reload"
+$apiCmd = "Set-Location '$apiDir'; & '$venvPython' -m uvicorn main:app --host localhost --port $ApiPort"
 $webCmd = "`$env:VITE_API_BASE_URL='$apiUrl'; Set-Location '$webDir'; npm run dev -- --host localhost --port $WebPort --strictPort"
 
 Write-Host "Starting API..."
